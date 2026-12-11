@@ -25,6 +25,4 @@ Measured with `resume_test.py`: with both LIVENESS providers forced to fail, the
 
 Limits: the stages run server-side in one call, whereas a real app would need user input (photo, selfie) between stages. The `/admin/...` endpoints are unauthenticated.
 # idv-orchestrator
-# idv-orchestrator
-# idv-orchestrator
-# idv-orchestrator
+
