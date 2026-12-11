@@ -65,3 +65,45 @@ def metrics():
             "p95_ms": percentile(durations, 95),
         }
     return out
+
+
+conn.execute(
+    """
+    CREATE TABLE IF NOT EXISTS stage_results (
+        journey_id TEXT NOT NULL,
+        stage TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        verified INTEGER NOT NULL,
+        attempts INTEGER NOT NULL,
+        duration_ms REAL NOT NULL,
+        total_ms REAL NOT NULL,
+        created_at REAL NOT NULL,
+        PRIMARY KEY (journey_id, stage)
+    )
+    """
+)
+conn.commit()
+
+
+def get_stages(journey_id):
+    rows = conn.execute(
+        "SELECT * FROM stage_results WHERE journey_id = ?", (journey_id,)
+    ).fetchall()
+    return {r["stage"]: dict(r) for r in rows}
+
+
+def save_stage(journey_id, stage, result):
+    conn.execute(
+        "INSERT OR IGNORE INTO stage_results VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            journey_id,
+            stage,
+            result["provider"],
+            int(result["verified"]),
+            result["attempts"],
+            result["duration_ms"],
+            result["total_ms"],
+            time.time(),
+        ),
+    )
+    conn.commit()

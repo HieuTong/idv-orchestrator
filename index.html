@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IDV orchestrator demo</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 860px; margin: 24px auto; padding: 0 16px; color: #1a1a1a; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  p.sub { color: #555; margin-top: 0; }
+  section { border: 1px solid #ddd; border-radius: 8px; padding: 14px 16px; margin: 14px 0; }
+  h2 { font-size: 15px; margin: 0 0 10px; }
+  label { display: block; margin: 8px 0; font-size: 14px; }
+  input[type=range] { width: 220px; vertical-align: middle; }
+  button { padding: 8px 12px; margin: 4px 6px 4px 0; border: 1px solid #888; border-radius: 6px; background: #f4f4f4; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #eee; }
+  .fail { color: #b00020; }
+  .note { color: #555; font-size: 13px; }
+  #state { font-size: 13px; color: #333; margin-top: 8px; }
+</style>
+</head>
+<body>
+<h1>IDV orchestrator demo</h1>
+<p class="sub">Simulated identity-verification providers. Break provider A and watch retries, fallback, the circuit breaker and duplicate-request handling.</p>
+
+<section>
+  <h2>1. Break the providers</h2>
+  <label>Provider A failure rate: <output id="failAOut">0.3</output>
+    <input type="range" id="failA" min="0" max="1" step="0.05" value="0.3"></label>
+  <label>Provider A delay (ms): <output id="delayAOut">200</output>
+    <input type="range" id="delayA" min="50" max="1000" step="50" value="200"></label>
+  <label>Provider B failure rate: <output id="failBOut">0.05</output>
+    <input type="range" id="failB" min="0" max="1" step="0.05" value="0.05"></label>
+  <label><input type="checkbox" id="breaker" checked> Circuit breaker on</label>
+  <div id="state"></div>
+</section>
+
+<section>
+  <h2>2. Send requests</h2>
+  <button class="act" id="runMany">Run 20 verifications</button>
+  <button class="act" id="sameTwice">Send the same request twice</button>
+  <button class="act" id="burst">Send 10 identical at once</button>
+  <p class="note" id="burstNote"></p>
+</section>
+
+<section>
+  <h2>3. Results (newest first)</h2>
+  <table>
+    <thead><tr><th>Request</th><th>Provider</th><th>Attempts</th><th>Time</th><th>Outcome</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+</section>
+
+<section>
+  <h2>4. Metrics (saved successful verifications)</h2>
+  <table>
+    <thead><tr><th>Provider</th><th>Count</th><th>Pass rate</th><th>p50 total ms</th><th>p95 total ms</th></tr></thead>
+    <tbody id="metrics"></tbody>
+  </table>
+  <p class="note">Failed requests are not saved, so they do not appear here.</p>
+</section>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text !== undefined) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+
+async function post(url, params) {
+  const q = params ? "?" + new URLSearchParams(params) : "";
+  return fetch(url + q, { method: "POST" });
+}
+
+function wire(inputId, outId, provider, key) {
+  const input = $(inputId);
+  input.addEventListener("input", () => { $(outId).textContent = input.value; });
+  input.addEventListener("change", async () => {
+    await post("/admin/provider/" + provider, { [key]: input.value });
+    refresh();
+  });
+}
+
+wire("failA", "failAOut", "A", "failure_rate");
+wire("delayA", "delayAOut", "A", "delay_ms");
+wire("failB", "failBOut", "B", "failure_rate");
+
+$("breaker").addEventListener("change", async () => {
+  await post("/admin/breaker", { enabled: $("breaker").checked });
+  refresh();
+});
+
+async function verifyOnce(id) {
+  const started = performance.now();
+  const res = await fetch("/verify/" + id, { method: "POST" });
+  const data = await res.json();
+  return { id, res, data, clientMs: Math.round(performance.now() - started) };
+}
+
+function addRow(r) {
+  const tr = document.createElement("tr");
+  const ok = r.res.ok;
+  let outcome;
+  if (!ok) outcome = "failed: " + r.data.detail;
+  else if (r.data.replayed) outcome = "replayed (no provider call)";
+  else outcome = r.data.verified ? "verified" : "not verified";
+  tr.appendChild(el("td", r.id));
+  tr.appendChild(el("td", ok ? r.data.provider : "-"));
+  tr.appendChild(el("td", ok ? String(r.data.attempts) : "-"));
+  tr.appendChild(el("td", r.clientMs + " ms"));
+  tr.appendChild(el("td", outcome, ok ? "" : "fail"));
+  $("rows").prepend(tr);
+}
+
+function setBusy(busy) {
+  document.querySelectorAll("button.act").forEach((b) => { b.disabled = busy; });
+}
+
+$("runMany").addEventListener("click", async () => {
+  setBusy(true);
+  for (let i = 0; i < 20; i++) {
+    addRow(await verifyOnce("run-" + Date.now() + "-" + i));
+  }
+  setBusy(false);
+  refresh();
+});
+
+$("sameTwice").addEventListener("click", async () => {
+  setBusy(true);
+  const id = "dup-" + Date.now();
+  addRow(await verifyOnce(id));
+  addRow(await verifyOnce(id));
+  setBusy(false);
+  refresh();
+});
+
+$("burst").addEventListener("click", async () => {
+  setBusy(true);
+  const id = "burst-" + Date.now();
+  const results = await Promise.all(Array.from({ length: 10 }, () => verifyOnce(id)));
+  results.forEach(addRow);
+  const fresh = results.filter((r) => r.res.ok && !r.data.replayed).length;
+  $("burstNote").textContent = fresh + " of 10 identical requests ran the provider flow.";
+  setBusy(false);
+  refresh();
+});
+
+async function refresh() {
+  const m = await (await fetch("/metrics")).json();
+  const body = $("metrics");
+  body.replaceChildren();
+  const names = Object.keys(m);
+  if (names.length === 0) {
+    const tr = document.createElement("tr");
+    tr.appendChild(el("td", "No verifications saved yet"));
+    body.appendChild(tr);
+  }
+  for (const n of names) {
+    const tr = document.createElement("tr");
+    tr.appendChild(el("td", n));
+    tr.appendChild(el("td", String(m[n].count)));
+    tr.appendChild(el("td", String(m[n].pass_rate)));
+    tr.appendChild(el("td", String(m[n].p50_ms)));
+    tr.appendChild(el("td", String(m[n].p95_ms)));
+    body.appendChild(tr);
+  }
+  const s = await (await fetch("/admin/state")).json();
+  $("state").textContent =
+    "Breaker " + (s.breaker_enabled ? "on" : "off") +
+    " | circuit A: " + s.breakers.A + " | circuit B: " + s.breakers.B;
+  $("breaker").checked = s.breaker_enabled;
+  $("failA").value = s.providers.A.failure_rate;
+  $("failAOut").textContent = s.providers.A.failure_rate;
+  $("delayA").value = s.providers.A.delay_ms;
+  $("delayAOut").textContent = s.providers.A.delay_ms;
+  $("failB").value = s.providers.B.failure_rate;
+  $("failBOut").textContent = s.providers.B.failure_rate;
+}
+
+refresh();
+</script>
+</body>
+</html>
